@@ -198,11 +198,33 @@ jobs:
           cp rc-debug.keystore ~/.android/debug.keystore
           keytool -list -keystore ~/.android/debug.keystore -storepass android | tail -2
 
-      - name: Build debug APK
+      - name: Gradle network safety (Maven Central rate limit 429 -> mirror + retry)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.gradle <<'GRADLE'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          allprojects {
+            buildscript { repositories { maven { url mirror } } }
+            repositories { maven { url mirror } }
+          }
+          GRADLE
+          {
+            echo 'systemProp.org.gradle.internal.repository.max.retries=6'
+            echo 'systemProp.org.gradle.internal.repository.initial.backoff=2000'
+            echo 'systemProp.org.gradle.internal.http.connectionTimeout=60000'
+            echo 'systemProp.org.gradle.internal.http.socketTimeout=60000'
+          } >> ~/.gradle/gradle.properties
+
+      - name: Build debug APK (auto retry up to 3 times)
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
+          for i in 1 2 3; do
+            if ./gradlew --no-daemon assembleDebug; then exit 0; fi
+            echo "::warning::Build attempt $i failed (often a temporary Maven 429 rate limit). Retrying in 60 s..."
+            sleep 60
+          done
+          exit 1
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v5
